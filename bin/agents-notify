@@ -1,0 +1,19 @@
+#!/bin/sh
+# agents-notify <event> [ignored...]
+#
+# Called by an agent's hook (Claude Code Stop / Notification / UserPromptSubmit,
+# Codex `notify`). Tells the Neovim instance that started the agent that its
+# state changed. Outside such a Neovim ($NVIM or $AGENTS_NVIM_ID unset) it does
+# nothing, so the hook config is harmless in a plain terminal.
+
+[ -n "$NVIM" ] && [ -n "$AGENTS_NVIM_ID" ] || exit 0
+
+# Only pass plain words into the expression.
+case "$AGENTS_NVIM_ID$1" in
+  *[!A-Za-z0-9_-]*) exit 0 ;;
+esac
+[ -n "$1" ] || exit 0
+
+"${AGENTS_NVIM_BIN:-nvim}" --server "$NVIM" --remote-expr \
+  "v:lua.require'agents'.event('$AGENTS_NVIM_ID', '$1')" >/dev/null 2>&1 </dev/null
+exit 0

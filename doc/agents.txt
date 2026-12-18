@@ -1,0 +1,340 @@
+*agents.txt*  Toggle CLI coding agents and know when they are done
+
+==============================================================================
+CONTENTS                                                     *agents-contents*
+
+  1. Introduction ............................ |agents-intro|
+  2. Setup ................................... |agents-setup|
+  3. Keys .................................... |agents-keys|
+  4. Toggle behaviour ........................ |agents-toggle|
+  5. Completion detection .................... |agents-detect|
+  6. Commands ................................ |:Agents|
+  7. Lua API ................................. |agents-api|
+  8. Events .................................. |agents-events|
+  9. Statusline and tabline .................. |agents-statusline|
+ 10. Health .................................. |agents-health|
+
+==============================================================================
+1. INTRODUCTION                                                 *agents-intro*
+
+agents.nvim opens any CLI coding agent (any command you list in |agents-setup|)
+in a tab, vertical split or floating window with one keystroke, toggles back
+to it just as fast, and tells you (with |vim.notify()|) when the agent
+finishes a turn, needs your input, or exits.
+
+The agent's own TUI runs unchanged in a |terminal| buffer. The plugin never
+calls agent APIs. Each project gets its own session of each agent, and
+`:Agents new` adds more (claude#2, claude#3, ...).
+
+Requires Neovim 0.13+.
+
+==============================================================================
+2. SETUP                                                        *agents-setup*
+
+>lua
+  require('agents').setup({
+    default = 'claude',              -- agent the main toggle opens
+
+    -- Your commands. cmd is the only required field.
+    agents = {
+      claude = { cmd = { 'claude' } },
+      codex  = { cmd = { 'codex' }, keys = '<leader>ax' },
+      review = { cmd = 'claude --model opus', layout = 'float' },
+    },
+
+    keys = {
+      toggle = '<C-\\><C-a>',        -- n and t mode
+      pick   = '<leader>al',
+      send   = '<leader>as',
+      kill   = '<leader>ak',
+    },                               -- set any key to false to skip it
+
+    layout = 'tab',                  -- 'tab' | 'vsplit' | 'float'
+    vsplit = { side = 'right', width = 0.4 },
+    float  = { width = 0.85, height = 0.85, border = 'rounded' },
+
+    start_insert = true,             -- enter terminal mode on open/jump
+    alt_screen = false,              -- see |agents-scrollback|
+    restart_on_toggle = 'ask',       -- after exit: true | false | 'ask'
+    cwd = 'git_root',                -- 'git_root' | 'cwd' | path | function
+
+    notify = {
+      on = { 'done', 'needs_input', 'exit' },
+      only_when_hidden = true,       -- skip if the agent window is current
+      callback = nil,                -- fun(ev) also called for each notice
+    },
+
+    idle = { ms = 4000, min_output = 200 }, -- fallback detector settings
+    send = { format = nil },         -- fun(sel): string, see |agents-send|
+    checktime = true,                -- :checktime when an agent is done
+    hook_notice = true,              -- one-time hint to install hooks
+  })
+<
+Everything has a default, so `setup({})` runs Claude Code alone. A user
+`agents` table replaces the default one. With more than one agent `default`
+is required.
+
+Agent fields:                                             *agents-agent-spec*
+  cmd      list (run directly) or string (run through 'shell'). Required.
+           A string may also be given instead of the whole table.
+  layout   'tab' | 'vsplit' | 'float'. Default: global `layout`.
+  keys     toggle key for this agent (n and t mode). Default: none.
+  cwd      like the global `cwd`.
+  env      extra environment variables for the job. `false` removes one
+           the plugin would set.
+  alt_screen  like the global `alt_screen`.
+  detect   detector or list: 'hook', 'osc', 'idle', 'exit'.
+           Default: all four for claude / codex / devin, else 'osc', 'idle',
+           'exit'.
+  hook     'claude' | 'codex' | 'devin' | false. Default: inferred from the
+           agent name, then from the executable (so `claude --model opus` is
+           'claude').
+
+`width` / `height` values <= 1 are fractions of the editor size, larger values
+are columns / lines.
+
+Scrollback:                                               *agents-scrollback*
+A terminal buffer keeps only lines that scroll off the normal screen. A TUI
+drawn on the alternate screen has no scrollback, so in Normal mode `k`,
+<C-u> and search stop at the top of the window. Claude Code uses the
+alternate screen, so with `alt_screen = false` (the default) the plugin
+starts it with CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1: it draws inline,
+leaves the mouse alone, and all of its output stays in the buffer. Set
+`alt_screen = true` (globally or per agent) for Claude's own full-screen
+view with mouse scrolling. Codex has a `--no-alt-screen` flag you can add to
+its `cmd`.
+
+`cwd = 'git_root'` follows the buffer you are in, not just |:pwd|:
+  - in a terminal: the git root of that shell's working directory (read
+    from /proc, or lsof on macOS), or the directory itself outside git. So
+    from a :terminal where you `cd`'d into a project the toggle reaches that
+    project's agent, without changing Nvim's cwd.
+  - in a file: the git root of the file's directory.
+  - in an agent: that agent's project.
+  - anything else: the git root of |getcwd()|, or |getcwd()|.
+`cwd = 'cwd'` always uses |getcwd()|.
+
+==============================================================================
+3. KEYS                                                          *agents-keys*
+
+  Action                                   Default        Modes ~
+  Toggle default agent                     <C-\><C-a>     n, t
+  Toggle a specific agent                  agent `keys`   n, t
+  Pick an agent                            <leader>al     n
+  Send `@file path` to the agent           <leader>as     n
+  Send path, line range and selection      <leader>as     x
+  Kill the current agent                   <leader>ak     n
+  Leave terminal mode                      <C-\><C-n>     t (built in)
+
+<C-\> is Nvim's terminal escape prefix, so <C-\><C-a> never reaches the
+agent and <C-\><C-n> keeps working.
+
+==============================================================================
+4. TOGGLE BEHAVIOUR                                            *agents-toggle*
+
+  State                          Toggle does ~
+  No session for this agent      Start it in its layout, enter terminal mode
+  Running, not visible           Show it (jump to its tab, or reopen its
+                                 split / float), enter terminal mode, clear
+                                 its "done" badge
+  You are in the agent's window  Go back: previous tab, or close the split /
+                                 float. The agent keeps running.
+  Session exited                 Show the last output; the next toggle
+                                 restarts it (`restart_on_toggle`)
+
+The main toggle (no agent name), pressed inside any agent's window, goes back
+from that agent. A named toggle only acts on its own agent.
+
+Instances:                                                *agents-instances*
+`:Agents new [agent]` starts another instance of an agent in the current
+project, named agent#2, agent#3, ... (the first one is plain "agent"). A
+toggle of "claude" goes to the claude you used most recently in this
+project; "claude#2" names one instance. Each instance has its own tab, badge,
+hook events and notifications. A killed instance's number is reused.
+
+Closing the agent's tab or window, or `:q` in a float, only hides it
+('bufhidden' is "hide"); the next toggle reopens it. `:bd!` / `:bw!` on the
+agent buffer stops the job and forgets the session.
+
+When Nvim exits, all agent jobs are stopped. If an agent is mid-turn (working
+or waiting for input) you are asked first; answering No keeps Nvim open.
+
+==============================================================================
+5. COMPLETION DETECTION                                        *agents-detect*
+
+States: `starting`, `working`, `done`, `needs_input`, `exited`.
+
+  hook   The agent runs `bin/agents-notify <event>` from its hook; the script
+         calls back over $NVIM with the session id from $AGENTS_NVIM_ID.
+         Exact. Claude: done, needs input (permission prompts and
+         AskUserQuestion questions), working. Codex: done only (its
+         `notify` program gets no other event); its approvals come as OSC 9.
+         Devin: done, needs input (PermissionRequest, ask_user_question),
+         working.
+  osc    OSC 9 / OSC 777 desktop-notification escapes, caught with
+         |TermRequest|. "Approval requested: ...", "Codex wants to ...",
+         "... needs your permission / approval / input" and "waiting for your
+         input" mean needs_input; anything else means done. OSC 9;4 progress
+         is ignored. Once a session's hooks report, a notification can still
+         raise needs_input but no longer ends the turn: the hooks say when it
+         is done, and unknown wording (Devin's) would read as done.
+         (Nvim exposes no event for the terminal bell, so BEL is not used.)
+  idle   After you press Enter in the agent, output started and then stopped
+         for `idle.ms` with at least `idle.min_output` bytes. Heuristic: the
+         badge says "idle?" instead of "done". Turned off for a session once
+         a hook or OSC notification arrives, and from the start when the
+         agent's hooks are installed.
+  exit   The job's exit.
+
+Install the hooks once:                               *agents-install-hooks*
+  `:Agents install-hooks claude` merges these hooks into
+  ~/.claude/settings.json ($CLAUDE_CONFIG_DIR is honoured), keeping yours:
+    Stop                              done
+    Notification                      needs input (permission prompts)
+    UserPromptSubmit                  working
+    PreToolUse  (AskUserQuestion)     needs input (Claude asks a question;
+                                      this does not fire Notification)
+    PostToolUse (AskUserQuestion)     working (the question was answered)
+  The file is rewritten with sorted keys. Running it again adds only what is
+  missing, so it also upgrades an older install; |:checkhealth| says when
+  that is needed.
+  `:Agents install-hooks codex` edits ~/.codex/config.toml ($CODEX_HOME is
+  honoured):
+    notify = [".../agents-notify", "done"]     done
+    [tui] notifications = true                 approval requests as OSC 9
+          notification_method = "osc9"         (needs input). "auto" may
+                                               pick the bell inside Nvim.
+  Codex allows one notify program, so an existing one is left alone, as are
+  [tui] values you set yourself; a warning says so. Running it again adds
+  what an older install lacks.
+  `:Agents install-hooks devin` merges these into the "hooks" key of
+  ~/.config/devin/config.json, keeping yours:
+    Stop                                   done
+    UserPromptSubmit                       working
+    PermissionRequest                      needs input (approvals)
+    PreToolUse  (^ask_user_question$)      needs input (a question)
+    PostToolUse (^ask_user_question$)      working
+  Devin allows comments in that file; a file with comments is not rewritten
+  (they would be lost), add the hooks by hand instead. Devin also runs the
+  hooks in ~/.claude/settings.json unless `read_config_from.claude` is
+  false, so with both installed some events arrive twice, which is harmless:
+  a repeated state is ignored and "done" is notified once.
+
+Both open a review window with the change before writing anything. It is a
+normal buffer: scroll, search and yank as usual.
+  y              write the file (a .bak copy of the old one is saved first)
+  n  q  <Esc>    cancel; closing the window any other way also cancels
+  f              switch between the diff and the whole new file
+If the file changes while the review is open, nothing is written.
+
+The hooks do nothing outside Nvim ($NVIM unset). A "done" is notified at most
+once per session per 2 seconds. Notifications are skipped while the agent's
+window is current unless `notify.only_when_hidden = false`.
+
+Sending code:                                                    *agents-send*
+In visual mode <leader>as (and `:'<,'>Agents send`) sends where the code is
+and what it is:
+>
+  lua/agents/ui.lua:120-134
+  ```lua
+  ...selected text...
+  ```
+<
+The path is relative to the agent's project (or shortened with ~ when the
+file is outside it) and has no `@`, so Claude Code does not attach the whole
+file. A charwise or blockwise selection sends just the selected text with the
+lines it spans. Nothing is submitted: add your question and press Enter.
+
+Change the format with `send.format`, a function that gets
+{ path, abs_path, start_line, end_line, text, filetype } (path and abs_path
+are nil for buffers without a file) and returns the text to send:
+>lua
+  send = {
+    format = function(sel)
+      return ('@%s#L%d-%d '):format(sel.path, sel.start_line, sel.end_line)
+    end,
+  },
+<
+==============================================================================
+6. COMMANDS                                                          *:Agents*
+
+:Agents toggle [agent]        Toggle the default or named agent.
+:Agents open [agent]          Show (or start) an agent; never hides it.
+:Agents new [agent]           Start another instance (|agents-instances|).
+                              Default: the agent in the current window,
+                              else the default agent.
+:Agents pick                  Choose an agent with |vim.ui.select()|.
+:[range]Agents send [text]    Send text; with a range, the lines with their
+                              path and line numbers (|agents-send|); else
+                              `@<file path>`. Goes to the current / default
+                              agent.
+:Agents kill [agent|id]       Stop a session and wipe its buffer.
+:Agents list                  Print sessions and their states.
+:Agents install-hooks {agent} Write hook config for claude / codex.
+
+[agent] also accepts an instance such as `claude#2`; kill also takes a
+session id. Subcommands, agents, instances and ids complete with <Tab>.
+
+==============================================================================
+7. LUA API                                                        *agents-api*
+
+  require('agents').toggle(name?)
+  require('agents').open(name?)
+  require('agents').new(name?)
+  require('agents').pick()
+  require('agents').send(text?, name?)   Multi-line text is sent as a
+                                         bracketed paste; the agent is shown
+                                         afterwards. Nothing is submitted.
+  require('agents').send_selection(opts, name?)
+                                         opts: { buf?, start_line, end_line,
+                                         text? }. See |agents-send|.
+  require('agents').format_selection(sel) The default `send.format`.
+  require('agents').kill(name_or_id?)
+  require('agents').list()               { id, name, agent, instance, cwd,
+                                           state, label, bufnr }[]
+  require('agents').install_hooks(name, opts?)
+                                         Opens the review; opts.on_done(written)
+                                         is called when it is answered.
+  require('agents').event(id, kind)      Entry point for hooks over RPC.
+                                         kind: done | needs_input | working
+  require('agents').statusline(opts?)
+  require('agents').tabline()
+
+==============================================================================
+8. EVENTS                                                      *agents-events*
+
+|User| autocommands with `data = { id, agent, name, state, cwd, bufnr }`
+(`name` is the instance name, e.g. claude#2):
+  AgentsStarted, AgentsDone, AgentsNeedsInput, AgentsExited
+>lua
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'AgentsDone',
+    callback = function(ev) print(ev.data.agent .. ' finished') end,
+  })
+<
+==============================================================================
+9. STATUSLINE AND TABLINE                                  *agents-statusline*
+
+`require('agents').statusline(opts)` returns e.g. "claude ✓ codex ●" for the
+sessions of the current project.
+  opts.hl   include %#Group# highlights (default true)
+  opts.all  include sessions of other projects
+  opts.sep  separator (default " ")
+
+Badges: … starting, ● working, ○ running, ✓ done, idle? done (heuristic),
+! needs input, ✗ exited. Highlight groups: AgentsStarting, AgentsWorking,
+AgentsRunning, AgentsDone, AgentsIdle, AgentsNeedsInput, AgentsExited.
+
+Agent tabs set `t:agent_name`. For a tabline that names them:
+>lua
+  vim.o.tabline = "%!v:lua.require'agents'.tabline()"
+<
+Agent buffers are named `agents://<name>`.
+
+==============================================================================
+10. HEALTH                                                     *agents-health*
+
+`:checkhealth agents` reports the Nvim version, the RPC server, which agent
+commands are on $PATH, and whether hooks are installed.
+
+ vim:tw=78:ts=8:ft=help:norl:

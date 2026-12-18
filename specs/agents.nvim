@@ -1,0 +1,166 @@
+agents.nvim spec
+Dec 18, 2026 · @Prashantha
+Overview
+agents.nvim lets you open any CLI coding agent (any command you list in setup(), such as Claude Code, Codex or Devin) in a tab, vertical split or floating window with one keystroke, and toggle back to it just as fast. It tells you when the agent finishes a turn or needs your input. Target: Neovim 0.13+, pure Lua, no external dependencies.
+Problem today: :te claude starts a terminal buffer, but getting back to it means :b claude, a second instance is easy to start by mistake, and there is no signal when the agent is done.
+Goals
+1.  One key toggles an agent: it opens a new tab if none is running, jumps to that tab if it is hidden, and goes back to where you were if you are already on it.
+2.  Several agents (Claude, Codex, Devin or any command you configure) are tracked by name and can be picked quickly. One session per agent per project.
+3.  A notification inside Neovim when an agent finishes a turn, asks for permission, or exits, even when it is not visible. No desktop notifications.
+4.  Every keybind and agent command is set in setup(). Nothing is hard-wired.
+5.  Sessions survive a toggle: hiding the tab never kills the process.
+Non-goals
+• No chat UI of its own. The agent’s TUI runs as is, inside a terminal buffer.
+• No calls to agent APIs. The plugin only starts and watches CLI processes.
+• No diff or apply UI in v1. The agents already edit files; Neovim’s autoread and :checktime pick up the changes.
+• No session persistence across Neovim restarts in v1. Agents that resume on their own (claude --continue, codex resume) can be configured as a separate agent command.
+• No second session of the same agent in one project for now. The registry is keyed so this can be added later.
+• No Devin-specific support for now. It can still run as a plain command with the idle detector; hook or notification support will be added once it is confirmed.
+User experience
+The main key toggles the default agent. What it does depends on where you are:
+Current state	Toggle key does
+No session for this agent	Start it in the configured layout (tab, vertical split or float), enter terminal mode
+Session running, not visible	Show it (jump to its tab, or reopen its split / float), enter terminal mode, clear its “done” badge
+You are in the agent’s window	Go back: return to the previous tab, or close the split / float without stopping the agent
+Session exited (process dead)	Show the last output; the next toggle restarts it (configurable)
+Suggested default keys. Every one can be changed or set to false in setup().
+Action	Default	Modes
+Toggle default agent	<C-\><C-a>	n, t
+Toggle a specific agent	per-agent keys field, none by default	n, t
+Pick an agent (list configured and running agents)	<leader>al	n
+Send the visual selection or current file path to the agent	<leader>as	n, v
+Kill the current agent	<leader>ak	n
+Leave terminal mode	<C-\><C-n> (built in)	t
+Main flows
+1.  Press <C-\><C-a> from a code buffer. Claude Code opens in the configured layout, in terminal mode.
+2.  Type a task, press <C-\><C-a> again (works in terminal mode). You are back in your code; the agent keeps working.
+3.  When Claude finishes its turn, a notification shows “claude: done” and the statusline badge turns green. If it asks for permission, the notification says “claude: needs input”.
+4.  Press <C-\><C-a> to jump straight back and reply.
+Configuration
+setup() takes one table. Everything has a default, so require('agents').setup({}) works with Claude Code alone.
+require('agents').setup({
+  default = 'claude',              -- agent the main toggle opens
+
+  -- Your commands. cmd is the only required field.
+  agents = {
+    claude = { cmd = { 'claude' } },
+    codex  = { cmd = { 'codex' }, keys = '<leader>ax' },
+    review = { cmd = 'claude --model opus', layout = 'float' },
+  },
+
+  keys = {
+    toggle = '<C-\\><C-a>',          -- n and t mode
+    pick   = '<leader>al',
+    send   = '<leader>as',
+    kill   = '<leader>ak',
+  },                               -- set any key to false to skip it
+
+  layout = 'tab',                  -- 'tab' | 'vsplit' | 'float'
+  vsplit = { side = 'right', width = 0.4 },
+  float  = { width = 0.85, height = 0.85, border = 'rounded' },
+
+  start_insert = true,             -- enter terminal mode on open/jump
+  restart_on_toggle = 'ask',       -- after exit: true | false | 'ask'
+  cwd = 'git_root',                -- 'git_root' | 'cwd' | function() return path end
+
+  notify = {
+    on = { 'done', 'needs_input', 'exit' },
+    only_when_hidden = true,       -- skip if the agent window is current
+  },
+
+  idle = { ms = 4000, min_output = 200 }, -- fallback detector settings
+})
+Each entry in agents is a command you choose: a list (no shell quoting) or a string (run through the shell). The plugin ships no hard-coded agent list. Agents named claude or codex get hook-based detection automatically; any other command uses the idle detector unless detect says otherwise. layout, detect, keys and cwd can be overridden per agent. With more than one agent, default is required, since Lua tables have no order.
+Architecture
+Seven small modules under lua/agents/. One registry owns all session state, and the other modules read from it.
+Module	Responsibility
+init.lua	setup(), creating keymaps, user commands and autocmds
+config.lua	Defaults, merging user config, built-in hook support for claude and codex, validation with vim.validate
+session.lua	Registry keyed by (agent, cwd): { agent, bufnr, job_id, win, tabpage, status, last_output_at, prev_tab, prev_win }; start, kill, find
+ui.lua	Toggle logic, opening the tab / vertical split / float, tab naming, picker via vim.ui.select
+detect.lua	Completion detection: hook RPC entry point, TermRequest (OSC) handler, idle timer, exit handler
+notify.lua	vim.notify with a per-agent title; optional user callback
+status.lua	Statusline / tabline component: per-agent badge (running, done, needs input, exited)
+Key Neovim APIs
+• Start the agent in a fresh buffer with vim.fn.jobstart(cmd, { term = true, cwd = ..., env = ..., on_exit = ... }). (termopen() is deprecated since 0.11.)
+• Mark the buffer with vim.b[buf].agent_id and set bufhidden = 'hide' so a hidden tab keeps the process.
+• Read terminal output events with nvim_buf_attach(buf, false, { on_lines = ... }) to drive the idle timer.
+• Catch OSC 9 / OSC 777 / bell from the agent with the TermRequest autocmd.
+• Neovim sets $NVIM in every terminal job to its RPC socket. Hooks inside the agent use it to call back into this Neovim instance.
+Session lifecycle
+A session moves through five states; each change updates the badge and may fire a notification.
+State	Entered when	Notifies
+starting	jobstart called	no
+working	Output arrives after user input, or hook reports a prompt was submitted	no
+done	Agent finished its turn (hook, OSC or idle timer)	yes, done
+needs_input	Agent asks for permission or a choice (hook or OSC)	yes, needs_input
+exited	Process ends (on_exit)	yes, exit with the exit code
+Tab and window behaviour
+1.  On start, record prev_tab and prev_win, open the agent’s layout (tabnew, vsplit, or nvim_open_win for a float), start the job in that window, and for a tab set vim.t.agent_name (shown by the tabline component).
+2.  On jump to a tab, nvim_set_current_tabpage(tabpage). If the user closed the tab but the buffer lives, open a new tab and show the buffer there.
+3.  On jump to a split or float, reopen the window with the existing buffer if it was closed.
+4.  On toggle-back, a tab returns to prev_tab / prev_win (or the previous tab if those are gone); a split or float closes its window and the buffer keeps running.
+5.  Entering the agent buffer clears done and needs_input, so stale badges do not linger.
+6.  VimLeavePre stops all jobs. A confirmation is shown first if any session is working.
+One session per agent per project. The registry key is (agent name, resolved cwd), so claude in two repos are two sessions, but toggling claude in one repo always reaches the same session. The picker lists all configured agents with their state.
+Completion detection and notifications
+Interactive agents never exit after a task, so “done” means “finished its turn”. The plugin supports four detectors per agent, tried in the order below; the first reliable one wins.
+Detector	How it works	Reliability	Fits
+hook	Agent runs a command at turn end; command calls back into Neovim over $NVIM	Exact, also reports “needs input”	Claude Code (Stop and Notification hooks), Codex (notify program)
+osc	Agent writes a desktop-notification escape (OSC 9 / OSC 777) or a bell; TermRequest catches it	Good if the agent emits it	Any TUI with a terminal-notification setting
+idle	Output stopped for idle.ms after at least min_output bytes since the last keypress	Heuristic: spinners and slow tools can fool it	Fallback for any agent
+exit	on_exit of the job	Exact, but only for one-shot runs	Non-interactive runs such as claude -p
+Hook path (recommended)
+1.  When starting a session, the plugin passes env = { AGENTS_NVIM_ID = '<session id>' } to jobstart. Neovim already sets $NVIM to its socket.
+2.  The agent’s hook runs a tiny script shipped with the plugin, bin/agents-notify <event>, which runs:
+[ -n "$NVIM" ] && nvim --server "$NVIM" --remote-expr \
+  "v:lua.require'agents'.event('$AGENTS_NVIM_ID', '$1')" >/dev/null 2>&1
+3.  require('agents').event(id, kind) sets the session state and calls notify.lua, scheduled with vim.schedule.
+4.  Outside Neovim, $NVIM is unset, so the same hook config does nothing harmful.
+Wiring the hooks. The plugin writes the hooks once into each agent’s global config, after asking.
+• :Agents install-hooks claude reads ~/.claude/settings.json, merges Stop (runs agents-notify done) and Notification (runs agents-notify needs_input) into the existing hooks table, keeping any hooks you already have. It shows the diff, writes only on yes, and saves a .bak copy first.
+• :Agents install-hooks codex sets notify = ["agents-notify", "done"] in ~/.codex/config.toml. Codex allows one notify program, so if one is already set the plugin leaves it alone and says so. Codex reports “done” only, not “needs input”.
+• The hooks are harmless outside Neovim: agents-notify exits at once when $NVIM is unset.
+• The first toggle of claude or codex without hooks installed shows a one-time notice suggesting the command; :checkhealth agents reports hook status.
+• Passing hooks only to sessions the plugin starts is deferred; it depends on the agent CLIs supporting a per-run settings option.
+Notification rules
+• All notifications go through vim.notify, so nvim-notify, snacks or fidget display them if installed. No desktop notifications.
+• Skip when the agent’s window is current, unless only_when_hidden = false.
+• Debounce: at most one done per session per 2 s, so hook and idle firing together do not double-notify.
+• The message names the agent and the state, e.g. codex: needs input.
+Commands and Lua API
+One user command, :Agents, with subcommands and command-line completion of subcommands, agent names and session ids.
+Command	Lua	Does
+:Agents toggle [agent]	agents.toggle(name?)	Toggle default or named agent
+:Agents pick	agents.pick()	Choose an agent with vim.ui.select (works with Telescope, fzf-lua, snacks if they override it)
+:Agents send [text]	agents.send(text?, name?)	Send text, the visual selection or @<file path> to an agent with chansend
+:Agents kill [agent]	agents.kill(name?)	Stop a session (jobstop) and wipe its buffer
+:Agents list	agents.list()	Return / print sessions and states
+:Agents install-hooks <agent>	agents.install_hooks(name)	Write hook config for an agent (asks first)
+(none)	agents.event(id, kind)	Entry point called by hooks over RPC
+(none)	agents.statusline()	String for lualine / heirline / custom statusline
+User events for other plugins and configs, fired with nvim_exec_autocmds('User', { pattern = ... , data = { id, agent, state } }): AgentsStarted, AgentsDone, AgentsNeedsInput, AgentsExited.
+:checkhealth agents reports Neovim version, which agent commands are on $PATH, and whether hooks are installed.
+Edge cases
+Case	Handling
+User closes the agent tab or window	Buffer stays (bufhidden=hide); next toggle reopens it in its layout
+User runs :bd! on the agent buffer	BufWipeout stops the job and removes the session
+Agent command not on $PATH	Error notification at toggle time, naming the command; :checkhealth flags it in advance
+Same agent in two projects	Session key includes the resolved cwd, so claude in repo A and repo B are separate
+Toggle pressed in terminal mode	<C-\><C-a> is mapped in t mode; <C-\> is already Neovim’s terminal escape prefix, so the keys never reach the agent and <C-\><C-n> keeps working
+Float open and user runs :q in it	Window closes, agent keeps running, same as toggling back
+Idle detector fires during a long tool call	Only idle agents are affected; badge says “idle?” not “done” when the source is the heuristic
+Hook fires for a session id that no longer exists	event() ignores unknown ids silently
+v:servername is empty	Hooks are skipped and the plugin falls back to osc / idle
+Agent changes files while buffers are open	Optional: on done, run :checktime so edited buffers reload
+Milestones
+Each milestone is usable on its own; M1 already replaces :te claude + :b claude.
+1.  M1, toggle: setup() with keys and user-defined commands, one agent, tab start / jump / back, bufhidden=hide, exit handling.
+2.  M2, layouts and many agents: vertical split and float layouts (global and per agent), several configured agents, picker, :Agents with completion, tab names.
+3.  M3, notifications: exit and idle detectors, vim.notify, statusline badge.
+4.  M4, hooks: bin/agents-notify, event() RPC entry, hook setup for claude and codex, osc detector via TermRequest.
+5.  M5, polish: send (selection / file path), User events, :checkhealth, :checktime on done, vimdoc doc/agents.txt.
+Testing: unit tests for the registry and toggle state machine with mini.test or busted under nvim -l; a fake agent script (tests/fake_agent.sh) that prints, idles, rings the bell and calls the hook, so CI does not need real agents.
+Open questions
+[ ] Plugin name: agents.nvim is a working title.
+
