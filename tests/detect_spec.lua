@@ -453,6 +453,25 @@ return {
     end,
   },
   {
+    'a session keeps working after setup() drops its agent',
+    function()
+      local s = start({ idle = { ms = 200, min_output = 10 } })
+      agents.setup({ agents = { other = { cmd = { 'sh', h.fake } } }, start_insert = false, hook_notice = false })
+      h.eq(nil, require('agents.config').options.agents.fake)
+      vim.v.errmsg = ''
+      detect.on_input(s, '\r')
+      h.say(s, 'work')
+      wait_state(s, 'working')
+      wait_state(s, 'done')
+      h.eq('idle', s.source)
+      h.say(s, 'osc Task finished')
+      h.wait(function()
+        return s.source == 'osc'
+      end, 'osc done')
+      h.eq('', vim.v.errmsg)
+    end,
+  },
+  {
     'one-time hook notice',
     function()
       os.remove(hooks.claude_settings_path())

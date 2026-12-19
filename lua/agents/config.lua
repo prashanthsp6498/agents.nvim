@@ -76,9 +76,10 @@ end
 
 ---Infer the hook flavour of an agent: by name, then by executable.
 ---@param name string
----@param spec agents.AgentSpec
+---@param spec? agents.AgentSpec  nil for an agent no longer in the config
 ---@return 'claude'|'codex'|nil
 function M.hook_kind(name, spec)
+  spec = spec or {}
   if spec.hook == false then
     return nil
   end
@@ -88,7 +89,7 @@ function M.hook_kind(name, spec)
   if M.HOOK_KINDS[name] then
     return name
   end
-  local exe = type(spec.cmd) == 'table' and spec.cmd[1] or tostring(spec.cmd):match('^%s*(%S+)')
+  local exe = type(spec.cmd) == 'table' and spec.cmd[1] or spec.cmd and tostring(spec.cmd):match('^%s*(%S+)')
   exe = exe and vim.fs.basename(exe)
   if exe and M.HOOK_KINDS[exe] then
     return exe
@@ -144,11 +145,12 @@ function M.job_env(name)
   return env
 end
 
----Detectors enabled for an agent, as a set.
+---Detectors enabled for an agent, as a set. A session can outlive its agent's
+---config (setup() run again without it); it keeps the default detectors.
 ---@param name string
 ---@return table<string, boolean>
 function M.detectors(name)
-  local spec = M.options.agents[name]
+  local spec = M.options.agents[name] or {}
   local list = spec.detect
   if type(list) == 'string' then
     list = { list }
