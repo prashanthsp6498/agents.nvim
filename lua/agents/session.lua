@@ -229,27 +229,10 @@ function M.start(agent, cwd, handlers, instance)
 
   instance = instance or 1
   local key = M.key(agent, cwd, instance)
+  local label = M.label(agent, instance)
+  -- a restart reuses the session table; leave it untouched until the job runs
   local s = M.by_key[key] or {} ---@type agents.Session
-  local old_id = s.id
   local id = M.next_id()
-  s.id = id
-  s.agent = agent
-  s.instance = instance
-  s.label = M.label(agent, instance)
-  s.cwd = cwd
-  s.key = key
-  s.layout = config.layout(agent)
-  s.status = 'starting'
-  s.source = nil
-  s.seen = true
-  s.exit_code = nil
-  s.bytes = 0
-  s.input_pending = false
-  s.armed = false
-  s.osc_seen = false
-  s.shown_exited = false
-  s.last_output_at = nil
-  s.last_done_notify = nil
 
   local env = vim.tbl_extend('force', config.job_env(agent), {
     AGENTS_NVIM_ID = id,
@@ -271,12 +254,30 @@ function M.start(agent, cwd, handlers, instance)
     end,
   })
   if not ok or job <= 0 then
-    return nil, ('%s: failed to start %s%s'):format(s.label, exe, ok and '' or (': ' .. tostring(job)))
+    return nil, ('%s: failed to start %s%s'):format(label, exe, ok and '' or (': ' .. tostring(job)))
   end
 
-  if old_id then
-    M.by_id[old_id] = nil
+  if s.id then
+    M.by_id[s.id] = nil
   end
+  s.id = id
+  s.agent = agent
+  s.instance = instance
+  s.label = label
+  s.cwd = cwd
+  s.key = key
+  s.layout = config.layout(agent)
+  s.status = 'starting'
+  s.source = nil
+  s.seen = true
+  s.exit_code = nil
+  s.bytes = 0
+  s.input_pending = false
+  s.armed = false
+  s.osc_seen = false
+  s.shown_exited = false
+  s.last_output_at = nil
+  s.last_done_notify = nil
   s.bufnr = buf
   s.job_id = job
   M.by_key[key] = s

@@ -169,6 +169,36 @@ return {
     end,
   },
   {
+    'exit: a failed restart leaves the exited session as it was',
+    function()
+      h.setup({ restart_on_toggle = true })
+      agents.toggle()
+      local s = only_session()
+      h.ready(s)
+      h.say(s, 'exit 3')
+      h.wait(function()
+        return s.status == 'exited'
+      end, 'exited')
+      local old_id, old_buf = s.id, s.bufnr
+      local jobstart = vim.fn.jobstart
+      vim.fn.jobstart = function()
+        return -1
+      end
+      local ok, err = pcall(agents.toggle) -- restart fails
+      vim.fn.jobstart = jobstart
+      assert(ok, err)
+      h.eq(1, #h.notes_with('failed to start'))
+      h.eq(old_id, s.id)
+      h.eq(old_buf, s.bufnr)
+      h.eq('exited', s.status)
+      h.eq(s, session.get(old_id))
+      agents.toggle() -- a later restart still works
+      local n = only_session()
+      h.ok(n.id ~= old_id and session.alive(n))
+      h.eq(nil, session.get(old_id))
+    end,
+  },
+  {
     'exit: restart_on_toggle=false goes back instead',
     function()
       h.setup({ restart_on_toggle = false })
