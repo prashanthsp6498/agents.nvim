@@ -196,8 +196,9 @@ Install the hooks once:                               *agents-install-hooks*
                                       this does not fire Notification)
     PostToolUse (AskUserQuestion)     working (the question was answered)
   The file is rewritten with sorted keys. Running it again adds only what is
-  missing, so it also upgrades an older install; |:checkhealth| says when
-  that is needed.
+  missing, so it also upgrades an older install, and points hooks at this
+  copy of the plugin if the old agents-notify path is gone (the plugin
+  moved); |:checkhealth| says when either is needed.
   `:Agents install-hooks codex` edits ~/.codex/config.toml ($CODEX_HOME is
   honoured):
     notify = [".../agents-notify", "done"]     done

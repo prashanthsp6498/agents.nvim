@@ -70,6 +70,11 @@ function M.check()
       )
     elseif hooks.installed(kind) then
       health.ok(('%s hooks installed in %s'):format(kind, path))
+    elseif hooks.stale(kind) then
+      health.error(
+        ('%s hooks in %s run an agents-notify that no longer exists, so they fail; "done" falls back to the idle heuristic'):format(kind, path),
+        { ':Agents install-hooks ' .. kind .. ' (points them at ' .. script .. ')' }
+      )
     else
       health.warn(
         ('%s hooks are not installed in %s; "done" falls back to the idle heuristic'):format(kind, path),

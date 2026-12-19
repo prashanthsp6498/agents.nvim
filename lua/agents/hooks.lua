@@ -84,21 +84,45 @@ end
 
 -- JSON hook files (Claude Code format, also used by Devin) -------------------
 
----An agents-notify hook exists in `groups` for `matcher` ('' / nil: no matcher).
+---The agents-notify program a hook command runs still exists. A plugin
+---manager can move the plugin, leaving an old absolute path behind.
+---@param prog string?  program path, as written in the config
+---@return boolean
+local function script_ok(prog)
+  if not prog or not prog:find(MARKER, 1, true) then
+    return false
+  end
+  return prog == M.script() or vim.fn.executable(vim.fs.normalize(prog)) == 1
+end
+
+---Program of a shell command: its first word, unquoted.
+---@param cmd string
+---@return string?
+local function command_program(cmd)
+  return cmd:match("^%s*'([^']*)'") or cmd:match('^%s*"([^"]*)"') or cmd:match('^%s*(%S+)')
+end
+
+---State of the agents-notify hook in `groups` for `matcher` ('' / nil: no
+---matcher): 'ok', 'stale' (its script is gone) or nil (none), and the stale
+---hooks.
 ---@param groups table?
 ---@param matcher? string
----@return boolean
-local function has_marker(groups, matcher)
+---@return 'ok'|'stale'|nil state, table[] stale
+local function marker_state(groups, matcher)
+  local stale = {}
   for _, group in ipairs(type(groups) == 'table' and groups or {}) do
     if type(group) == 'table' and (group.matcher or '') == (matcher or '') then
       for _, h in ipairs(type(group.hooks) == 'table' and group.hooks or {}) do
         if type(h) == 'table' and type(h.command) == 'string' and h.command:find(MARKER, 1, true) then
-          return true
+          if script_ok(command_program(h.command)) then
+            return 'ok', {}
+          end
+          stale[#stale + 1] = h
         end
       end
     end
   end
-  return false
+  return #stale > 0 and 'stale' or nil, stale
 end
 
 ---The text has // or /* */ comments outside strings.
@@ -153,20 +177,36 @@ local function json_kind(path, events)
         return nil, ('"hooks.%s" is not a list'):format(e.event)
       end
       groups = groups or {}
-      if not has_marker(groups, e.matcher) then
+      local command = script .. ' ' .. e.kind
+      local state, stale = marker_state(groups, e.matcher)
+      if state == nil then
         groups[#groups + 1] = {
           matcher = e.matcher,
-          hooks = { { type = 'command', command = script .. ' ' .. e.kind } },
+          hooks = { { type = 'command', command = command } },
         }
+      else
+        for _, h in ipairs(stale) do
+          h.command = command -- point it at this copy of the plugin
+        end
       end
       data.hooks[e.event] = groups
     end
     return vim.json.encode(data, { indent = '  ', sort_keys = true }) .. '\n'
   end
 
-  function kind.installed()
+  ---State of the Stop hook: 'ok', 'stale' or nil.
+  local function stop_state()
     local data = decode_json(read(path()))
-    return data ~= nil and type(data.hooks) == 'table' and has_marker(data.hooks.Stop)
+    return data and type(data.hooks) == 'table' and marker_state(data.hooks.Stop) or nil
+  end
+
+  function kind.installed()
+    return stop_state() == 'ok'
+  end
+
+  ---Hooks are installed but run a script that no longer exists.
+  function kind.stale()
+    return stop_state() == 'stale'
   end
 
   ---Hooks this version installs that the file lacks, e.g.
@@ -174,12 +214,12 @@ local function json_kind(path, events)
   ---@return string[]
   function kind.missing()
     local data = decode_json(read(path()))
-    if not data or type(data.hooks) ~= 'table' or not has_marker(data.hooks.Stop) then
+    if not data or type(data.hooks) ~= 'table' or marker_state(data.hooks.Stop) ~= 'ok' then
       return {}
     end
     local missing = {}
     for _, e in ipairs(events) do
-      if not has_marker(data.hooks[e.event], e.matcher) then
+      if marker_state(data.hooks[e.event], e.matcher) ~= 'ok' then
         missing[#missing + 1] = e.matcher and ('%s (%s)'):format(e.event, e.matcher) or e.event
       end
     end
@@ -225,6 +265,14 @@ local function codex_notify_line(text)
       return line
     end
   end
+end
+
+---Program of a `notify = ["prog", ...]` line.
+---@param line string
+---@return string?
+local function codex_notify_program(line)
+  local q, prog = line:match('=%s*%[%s*(["\'])(.-)%1')
+  return q and prog
 end
 
 ---@param text string
@@ -283,10 +331,19 @@ function M.codex_merge(text)
 
   -- notify = [...]: Codex runs it when a turn completes
   local line = codex_notify_line(text)
+  local notify_line = ('notify = %s'):format(vim.json.encode({ M.script(), 'done' })) -- a JSON string array is valid TOML
   if not line then
-    local value = vim.json.encode({ M.script(), 'done' }) -- a JSON string array is valid TOML
-    table.insert(lines, 1, ('notify = %s'):format(value))
-  elseif not line:find(MARKER, 1, true) then
+    table.insert(lines, 1, notify_line)
+  elseif line:find(MARKER, 1, true) then
+    if not script_ok(codex_notify_program(line)) then
+      for i, l in ipairs(lines) do
+        if l == line then
+          lines[i] = notify_line -- point it at this copy of the plugin
+          break
+        end
+      end
+    end
+  else
     notes[#notes + 1] = 'a notify program is already set; Codex allows only one, so it was left alone'
       .. ' ("done" comes from OSC 9 notifications instead)'
   end
@@ -338,10 +395,22 @@ function M.codex_missing()
   return missing
 end
 
-function M.codex_installed()
+---State of the notify line: 'ok', 'stale' or nil.
+local function codex_state()
   local text = read(M.codex_config_path())
   local line = text and codex_notify_line(text)
-  return line ~= nil and line:find(MARKER, 1, true) ~= nil
+  if not line or not line:find(MARKER, 1, true) then
+    return nil
+  end
+  return script_ok(codex_notify_program(line)) and 'ok' or 'stale'
+end
+
+function M.codex_installed()
+  return codex_state() == 'ok'
+end
+
+function M.codex_stale()
+  return codex_state() == 'stale'
 end
 
 -- common --------------------------------------------------------------------
@@ -349,7 +418,13 @@ end
 M.kinds = {
   claude = M.claude,
   devin = M.devin,
-  codex = { path = M.codex_config_path, merge = M.codex_merge, installed = M.codex_installed, missing = M.codex_missing },
+  codex = {
+    path = M.codex_config_path,
+    merge = M.codex_merge,
+    installed = M.codex_installed,
+    stale = M.codex_stale,
+    missing = M.codex_missing,
+  },
 }
 
 ---@param kind string
@@ -360,6 +435,18 @@ function M.installed(kind)
     return false
   end
   local ok, res = pcall(k.installed)
+  return ok and res == true
+end
+
+---Hooks are installed but run an agents-notify that no longer exists.
+---@param kind string
+---@return boolean
+function M.stale(kind)
+  local k = M.kinds[kind]
+  if not k then
+    return false
+  end
+  local ok, res = pcall(k.stale)
   return ok and res == true
 end
 
@@ -552,10 +639,26 @@ local function notice_file(kind)
   return vim.fs.joinpath(vim.fn.stdpath('state'), 'agents.nvim', 'hook-notice-' .. kind)
 end
 
+local stale_warned = {} ---@type table<string, boolean>
+
 ---Suggest :Agents install-hooks once per agent kind (remembered on disk).
+---Hooks whose script is gone are broken, so that warning comes once per
+---Nvim session instead.
 ---@param kind string
 function M.maybe_notice(kind)
   if not M.kinds[kind] or M.installed(kind) then
+    return
+  end
+  if M.stale(kind) then
+    if not stale_warned[kind] then
+      stale_warned[kind] = true
+      notify.warn(
+        ('%s hooks run an agents-notify that no longer exists (the plugin moved). Run :Agents install-hooks %s to fix them.'):format(
+          kind,
+          kind
+        )
+      )
+    end
     return
   end
   local file = notice_file(kind)

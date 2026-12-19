@@ -399,6 +399,60 @@ return {
     end,
   },
   {
+    'install-hooks: hooks whose script moved are stale and get repaired',
+    function()
+      local path = hooks.claude_settings_path()
+      vim.fn.mkdir(vim.fs.dirname(path), 'p')
+      local old = "'/old/plugin/bin/agents-notify'"
+      local function group(kind, matcher)
+        return { matcher = matcher, hooks = { { type = 'command', command = old .. ' ' .. kind } } }
+      end
+      vim.fn.writefile({
+        vim.json.encode({
+          hooks = {
+            Stop = { group('done') },
+            Notification = { group('needs_input') },
+            UserPromptSubmit = { group('working') },
+            PreToolUse = { group('needs_input', 'AskUserQuestion') },
+            PostToolUse = { group('working', 'AskUserQuestion') },
+          },
+        }),
+      }, path)
+      h.ok(not hooks.installed('claude'), 'a missing script is not installed')
+      h.ok(hooks.stale('claude'))
+
+      -- a session does not wait for hooks that cannot fire
+      h.setup({ agents = { claude = { cmd = { 'sh', h.fake } } }, default = 'claude', hook_notice = true })
+      agents.toggle()
+      local s = session.all()[1]
+      h.eq(false, s.hooks)
+      vim.wait(100)
+      h.eq(1, #h.notes_with('no longer exists'))
+
+      h.ok(hooks.install('claude', { yes = true }))
+      h.ok(hooks.installed('claude') and not hooks.stale('claude'))
+      h.eq({}, hooks.claude_missing())
+      local data = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      h.eq(1, #data.hooks.Stop, 'repaired in place, not added')
+      h.eq("'" .. hooks.script() .. "' done", data.hooks.Stop[1].hooks[1].command)
+
+      -- an unquoted path to an existing script is fine
+      vim.fn.writefile({ vim.json.encode({ hooks = { Stop = { { hooks = { { command = hooks.script() .. ' done' } } } } } }) }, path)
+      h.ok(hooks.installed('claude'))
+
+      -- codex: the notify line is rewritten
+      local cpath = hooks.codex_config_path()
+      vim.fn.mkdir(vim.fs.dirname(cpath), 'p')
+      vim.fn.writefile({ 'notify = ["/old/plugin/bin/agents-notify", "done"]', 'model = "x"' }, cpath)
+      h.ok(not hooks.installed('codex') and hooks.stale('codex'))
+      h.ok(hooks.install('codex', { yes = true }))
+      h.ok(hooks.installed('codex'))
+      local lines = vim.fn.readfile(cpath)
+      h.eq('notify = ' .. vim.json.encode({ hooks.script(), 'done' }), lines[1])
+      h.eq('model = "x"', lines[2])
+    end,
+  },
+  {
     'one-time hook notice',
     function()
       os.remove(hooks.claude_settings_path())
