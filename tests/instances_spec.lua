@@ -186,4 +186,47 @@ return {
       h.eq(vim.fs.normalize(vim.fs.root(here, '.git') or here), require('agents.config').resolve_cwd('fake'))
     end,
   },
+  {
+    'statusline resolves the project once, again after a buffer or cwd change',
+    function()
+      h.setup({ cwd = 'git_root' })
+      local a, b = repo('a'), repo('b')
+      vim.cmd.edit(a .. '/src/main.lua')
+      agents.toggle()
+      agents.toggle()
+      vim.cmd.edit(b .. '/src/main.lua')
+      agents.toggle()
+      agents.toggle()
+
+      local config = require('agents.config')
+      local resolve, calls = config.resolve_cwd, 0
+      config.resolve_cwd = function(...)
+        calls = calls + 1
+        return resolve(...)
+      end
+      local ok, err = pcall(function()
+        for _ = 1, 5 do
+          h.ok(agents.statusline({ hl = false }):find('fake', 1, true))
+        end
+        h.eq(1, calls, 'cached between redraws')
+
+        -- another file: the cache follows the buffer
+        local cwd = vim.fn.getcwd()
+        vim.cmd.edit(a .. '/src/main.lua')
+        local sa = session.find('fake', a)
+        h.eq(sa.label .. ' ' .. require('agents.status').badge(sa), agents.statusline({ hl = false }))
+        h.eq(2, calls)
+
+        -- :cd with a scratch buffer
+        vim.cmd.enew()
+        agents.statusline()
+        vim.cmd.cd(b)
+        h.eq(1, select(2, agents.statusline({ hl = false }):gsub('fake', '')))
+        h.eq(4, calls)
+        vim.cmd.cd(cwd)
+      end)
+      config.resolve_cwd = resolve
+      assert(ok, err)
+    end,
+  },
 }

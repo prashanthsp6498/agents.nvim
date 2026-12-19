@@ -449,6 +449,12 @@ local function create_autocmds()
     end,
   })
 
+  -- the statusline caches the project directory of the current buffer
+  api.nvim_create_autocmd({ 'BufEnter', 'WinEnter', 'DirChanged', 'BufFilePost', 'TermLeave' }, {
+    group = group,
+    callback = status.invalidate,
+  })
+
   -- :bd! / :bw on the agent buffer stops the job and forgets the session
   api.nvim_create_autocmd('BufUnload', {
     group = group,
@@ -519,6 +525,7 @@ function M.setup(opts)
     return
   end
   status.setup_highlights()
+  status.invalidate()
   detect.setup()
   create_command()
   create_keymaps()

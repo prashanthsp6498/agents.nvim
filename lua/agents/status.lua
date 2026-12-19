@@ -52,6 +52,29 @@ function M.label(s)
   return label
 end
 
+-- Project directory of the default agent, for the statusline. Resolving it
+-- walks the filesystem (and may run lsof), too slow for every redraw, so it
+-- is cached per buffer and cwd and dropped when either may have changed.
+local cwd_cache = {} ---@type table<string, string|false>
+
+---Forget cached project directories.
+function M.invalidate()
+  cwd_cache = {}
+end
+
+---@return string?
+local function project_dir()
+  local key = vim.api.nvim_get_current_buf() .. '\0' .. vim.fn.getcwd()
+  local dir = cwd_cache[key]
+  if dir == nil then
+    local config = require('agents.config')
+    local ok, c = pcall(config.resolve_cwd, config.options.default)
+    dir = ok and c or false
+    cwd_cache[key] = dir
+  end
+  return dir or nil
+end
+
 ---Statusline string with a badge per session.
 ---@param opts? { hl?: boolean, all?: boolean, sep?: string }
 ---  hl: include %#Group# highlights (default true)
@@ -60,11 +83,7 @@ end
 function M.statusline(opts)
   opts = opts or {}
   local hl = opts.hl ~= false
-  local cwd
-  if not opts.all then
-    local ok, c = pcall(require('agents.config').resolve_cwd, require('agents.config').options.default)
-    cwd = ok and c or nil
-  end
+  local cwd = not opts.all and project_dir() or nil
   local parts = {}
   for _, s in ipairs(session.all()) do
     if not cwd or s.cwd == cwd or session.is_current(s) then
@@ -120,6 +139,7 @@ function M.tabline()
 end
 
 function M.redraw()
+  M.invalidate()
   pcall(vim.cmd.redrawstatus, { bang = true })
   pcall(vim.cmd.redrawtabline)
 end
