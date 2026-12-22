@@ -122,6 +122,52 @@ local tests = {
   },
 }
 
+for _, layout in ipairs({ 'tab', 'vsplit', 'float' }) do
+  table.insert(tests, {
+    'toggling back keeps the scroll position: ' .. layout,
+    function()
+      local ch, input, state, lua = child()
+      lua([[require('agents.config').options.layout = ...]], layout)
+      local function view()
+        return lua([[local v = vim.fn.winsaveview(); return { v.lnum, v.topline }]])
+      end
+      input('<C-\\><C-a>')
+      h.eq(layout, lua([[return require('agents.session').all()[1].layout]]))
+      input('work<CR>work<CR>work<CR>')
+      h.wait(function()
+        return lua([[return vim.api.nvim_buf_line_count(0)]]) > 60
+      end, 'scrollback')
+
+      input('<C-\\><C-n>20Gzt5j')
+      local before = view()
+      h.eq({ 25, 20 }, before)
+      input('<C-\\><C-a>')
+      h.eq(false, state().in_agent)
+      -- output that arrives meanwhile does not move the view
+      lua([[vim.api.nvim_chan_send(require('agents.session').all()[1].job_id, 'work\r')]])
+      vim.wait(200)
+      input('<C-\\><C-a>')
+      h.eq(true, state().in_agent)
+      h.eq('nt', state().mode)
+      h.eq(before, view())
+
+      -- left from the input: back to the input
+      input('i')
+      input('<C-\\><C-a>')
+      input('<C-\\><C-a>')
+      h.eq('t', state().mode)
+
+      -- sending goes to the input even if the user had scrolled up
+      input('<C-\\><C-n>20G')
+      input('<C-\\><C-a>')
+      lua([[require('agents').send('hi')]])
+      vim.wait(150)
+      h.eq('t', state().mode)
+      vim.fn.jobstop(ch)
+    end,
+  })
+end
+
 -- install-hooks review window, driven by keys
 local function review_child(settings_lines)
   local ch, input, _, lua = child()

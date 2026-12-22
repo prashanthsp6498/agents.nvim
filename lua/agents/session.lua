@@ -25,6 +25,7 @@ local M = {}
 ---@field last_output_at integer?
 ---@field prev_tab integer?
 ---@field prev_win integer?
+---@field view table?         winsaveview() if toggled away from Normal mode; nil: return to the input
 ---@field hooks boolean        Hook events are expected / have arrived
 ---@field osc_seen boolean
 ---@field bytes integer        Output bytes since the last submitted prompt

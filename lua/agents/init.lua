@@ -134,6 +134,7 @@ function M.send(text, name)
   end
   api.nvim_chan_send(s.job_id, paste(text))
   if not session.is_current(s) then
+    s.view = nil -- go to the input, where the text landed
     ui.show(s)
   end
   return true
@@ -442,6 +443,9 @@ local function create_autocmds()
     group = group,
     callback = function(args)
       local s = session.from_buf(args.buf)
+      if s and args.event == 'TermEnter' then
+        s.view = nil -- back at the input: the remembered position is stale
+      end
       if s and not s.seen then
         s.seen = true
         status.redraw()

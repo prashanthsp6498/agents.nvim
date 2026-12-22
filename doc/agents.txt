@@ -54,6 +54,7 @@ Requires Neovim 0.13+.
     float  = { width = 0.85, height = 0.85, border = 'rounded' },
 
     start_insert = true,             -- enter terminal mode on open/jump
+                                     -- (not if you toggled away in Normal mode)
     alt_screen = false,              -- see |agents-scrollback|
     restart_on_toggle = 'ask',       -- after exit: true | false | 'ask'
     cwd = 'git_root',                -- 'git_root' | 'cwd' | path | function
@@ -144,6 +145,10 @@ agent and <C-\><C-n> keeps working.
 
 The main toggle (no agent name), pressed inside any agent's window, goes back
 from that agent. A named toggle only acts on its own agent.
+
+Toggling away in Normal mode (e.g. scrolled up to read) and back keeps Normal
+mode and the scroll position. Toggling away in terminal mode returns to the
+agent's input. Sending text to an agent always goes to its input.
 
 Instances:                                                *agents-instances*
 `:Agents new [agent]` starts another instance of an agent in the current

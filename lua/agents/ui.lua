@@ -97,12 +97,25 @@ local function remember(s)
   s.prev_win = api.nvim_get_current_win()
 end
 
+---Put a reopened window back where the user was reading.
 ---@param s agents.Session
-local function after_focus(s)
+---@param view table  from hide()
+local function restore_view(s, view)
+  if view.at_end then
+    -- stay on the last line, so the window keeps following new output
+    api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(s.bufnr), 0 })
+  else
+    vim.fn.winrestview(view)
+  end
+end
+
+---@param s agents.Session
+---@param keep_normal? boolean  stay in Normal mode: entering terminal mode jumps to the input
+local function after_focus(s, keep_normal)
   s.seen = true
   session.touch(s)
   status.redraw()
-  if config.options.start_insert and s.status ~= 'exited' then
+  if config.options.start_insert and not keep_normal and s.status ~= 'exited' then
     vim.cmd.startinsert()
   end
 end
@@ -203,6 +216,8 @@ function M.show(s)
     return after_focus(s)
   end
   remember(s)
+  local view, reopened = s.view, false
+  s.view = nil
   if s.layout == 'tab' then
     local win = tab_valid(s.tabpage) and win_in_tab(s.tabpage, s.bufnr)
     if win then
@@ -214,6 +229,7 @@ function M.show(s)
       end
       s.win = M.open_window('tab', s.bufnr, s.label)
       s.tabpage = api.nvim_get_current_tabpage()
+      reopened = true
     end
   else
     local cur_tab = api.nvim_get_current_tabpage()
@@ -225,9 +241,13 @@ function M.show(s)
       api.nvim_set_current_win(s.win)
     else
       s.win = M.open_window(s.layout, s.bufnr, s.label)
+      reopened = true
     end
   end
-  after_focus(s)
+  if view and reopened then
+    restore_view(s, view)
+  end
+  after_focus(s, view ~= nil)
 end
 
 ---Leave the agent's window: back to the previous tab, or close the split / float.
@@ -236,7 +256,11 @@ function M.hide(s)
   local win = api.nvim_get_current_win()
   local cur_tab = api.nvim_get_current_tabpage()
   if vim.fn.mode() == 't' then
+    s.view = nil
     vim.cmd.stopinsert()
+  else
+    s.view = vim.fn.winsaveview()
+    s.view.at_end = s.view.lnum == api.nvim_buf_line_count(s.bufnr)
   end
 
   if s.layout ~= 'tab' or is_float(win) then
