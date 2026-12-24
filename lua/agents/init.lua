@@ -15,26 +15,18 @@ M.did_setup = false
 
 ---Toggle the default or a named agent.
 ---@param name? string
-function M.toggle(name)
-  return ui.toggle(name)
-end
+M.toggle = ui.toggle
 
 ---Show (or start) an agent without toggling it away.
 ---@param name? string
-function M.open(name)
-  return ui.open(name)
-end
+M.open = ui.open
 
 ---Choose an agent with vim.ui.select.
-function M.pick()
-  return ui.pick()
-end
+M.pick = ui.pick
 
 ---Start another instance of an agent in the current project (claude#2, ...).
 ---@param name? string  default: the agent in the current window, else the default agent
-function M.new(name)
-  return ui.new(name)
-end
+M.new = ui.new
 
 ---Find the session targeted by a name or id: explicit name/id, else the
 ---agent in the current window, else the default agent of this project.
@@ -242,36 +234,26 @@ end
 ---Entry point for hooks over RPC (bin/agents-notify).
 ---@param id string
 ---@param kind string
-function M.event(id, kind)
-  return detect.event(id, kind)
-end
+M.event = detect.event
 
 ---Statusline component.
 ---@param opts? { hl?: boolean, all?: boolean, sep?: string }
-function M.statusline(opts)
-  return status.statusline(opts)
-end
+M.statusline = status.statusline
 
 ---Tabline that names agent tabs.
-function M.tabline()
-  return status.tabline()
-end
+M.tabline = status.tabline
 
 -- :Agents -------------------------------------------------------------------
 
 local subcommands = {}
 
-subcommands.toggle = function(args)
-  M.toggle(args[1])
-end
-subcommands.open = function(args)
-  M.open(args[1])
+for _, sub in ipairs({ 'toggle', 'open', 'new', 'kill' }) do
+  subcommands[sub] = function(args)
+    M[sub](args[1])
+  end
 end
 subcommands.pick = function()
   M.pick()
-end
-subcommands.new = function(args)
-  M.new(args[1])
 end
 subcommands.send = function(args, cmd)
   if #args > 0 then
@@ -287,9 +269,6 @@ subcommands.send = function(args, cmd)
     return M.send_selection(sel)
   end
   M.send()
-end
-subcommands.kill = function(args)
-  M.kill(args[1])
 end
 subcommands.list = function()
   M.list({ print = true })
@@ -372,21 +351,15 @@ local function create_keymaps()
   end
   mapped = {}
   local keys = config.options.keys
-  map({ 'n', 't' }, keys.toggle, function()
-    M.toggle()
-  end, 'Agents: toggle default agent')
+  map({ 'n', 't' }, keys.toggle, M.toggle, 'Agents: toggle default agent')
   map('n', keys.pick, M.pick, 'Agents: pick an agent')
-  map('n', keys.send, function()
-    M.send()
-  end, 'Agents: send file path to agent')
+  map('n', keys.send, M.send, 'Agents: send file path to agent')
   map('x', keys.send, function()
     local sel = visual_selection()
     api.nvim_feedkeys(api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
     M.send_selection(sel)
   end, 'Agents: send selection (path, lines, code) to agent')
-  map('n', keys.kill, function()
-    M.kill()
-  end, 'Agents: kill current agent')
+  map('n', keys.kill, M.kill, 'Agents: kill current agent')
   for name, spec in pairs(config.options.agents) do
     map({ 'n', 't' }, spec.keys, function()
       M.toggle(name)
@@ -400,10 +373,8 @@ local function stop_all(wait)
   local jobs = {}
   for _, s in ipairs(session.all()) do
     session.remove(s) -- no exit notifications while quitting
-    if s.job_id and s.job_id > 0 then
-      pcall(vim.fn.jobstop, s.job_id)
-      jobs[#jobs + 1] = s.job_id
-    end
+    pcall(vim.fn.jobstop, s.job_id)
+    jobs[#jobs + 1] = s.job_id
   end
   if wait and #jobs > 0 then
     pcall(vim.fn.jobwait, jobs, wait)
@@ -466,9 +437,7 @@ local function create_autocmds()
       local s = session.from_buf(args.buf)
       if s then
         session.remove(s)
-        if s.job_id and s.job_id > 0 then
-          pcall(vim.fn.jobstop, s.job_id)
-        end
+        pcall(vim.fn.jobstop, s.job_id)
         vim.schedule(status.redraw)
       end
     end,

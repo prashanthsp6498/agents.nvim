@@ -46,12 +46,14 @@ end
 
 -- claude --------------------------------------------------------------------
 
+---Config directory: $`env` if set, else `default` under the home directory.
+local function config_dir(env, default)
+  local dir = vim.env[env]
+  return dir and dir ~= '' and dir or vim.fs.joinpath(vim.env.HOME or vim.fn.expand('~'), default)
+end
+
 function M.claude_settings_path()
-  local dir = vim.env.CLAUDE_CONFIG_DIR
-  if not dir or dir == '' then
-    dir = vim.fs.joinpath(vim.env.HOME or vim.fn.expand('~'), '.claude')
-  end
-  return vim.fs.joinpath(dir, 'settings.json')
+  return vim.fs.joinpath(config_dir('CLAUDE_CONFIG_DIR', '.claude'), 'settings.json')
 end
 
 -- Claude Code hook event (and tool matcher) -> agents-notify argument.
@@ -195,18 +197,9 @@ local function json_kind(path, events)
   end
 
   ---State of the Stop hook: 'ok', 'stale' or nil.
-  local function stop_state()
+  function kind.state()
     local data = decode_json(read(path()))
     return data and type(data.hooks) == 'table' and marker_state(data.hooks.Stop) or nil
-  end
-
-  function kind.installed()
-    return stop_state() == 'ok'
-  end
-
-  ---Hooks are installed but run a script that no longer exists.
-  function kind.stale()
-    return stop_state() == 'stale'
   end
 
   ---Hooks this version installs that the file lacks, e.g.
@@ -240,17 +233,12 @@ M.devin = json_kind(M.devin_config_path, M.DEVIN_EVENTS)
 
 -- kept for callers and tests
 M.claude_merge = M.claude.merge
-M.claude_installed = M.claude.installed
 M.claude_missing = M.claude.missing
 
 -- codex ---------------------------------------------------------------------
 
 function M.codex_config_path()
-  local dir = vim.env.CODEX_HOME
-  if not dir or dir == '' then
-    dir = vim.fs.joinpath(vim.env.HOME or vim.fn.expand('~'), '.codex')
-  end
-  return vim.fs.joinpath(dir, 'config.toml')
+  return vim.fs.joinpath(config_dir('CODEX_HOME', '.codex'), 'config.toml')
 end
 
 ---Top-level `notify = ...` line of a TOML document, if any.
@@ -405,14 +393,6 @@ local function codex_state()
   return script_ok(codex_notify_program(line)) and 'ok' or 'stale'
 end
 
-function M.codex_installed()
-  return codex_state() == 'ok'
-end
-
-function M.codex_stale()
-  return codex_state() == 'stale'
-end
-
 -- common --------------------------------------------------------------------
 
 M.kinds = {
@@ -421,8 +401,7 @@ M.kinds = {
   codex = {
     path = M.codex_config_path,
     merge = M.codex_merge,
-    installed = M.codex_installed,
-    stale = M.codex_stale,
+    state = codex_state,
     missing = M.codex_missing,
   },
 }
@@ -431,11 +410,8 @@ M.kinds = {
 ---@return boolean
 function M.installed(kind)
   local k = M.kinds[kind]
-  if not k then
-    return false
-  end
-  local ok, res = pcall(k.installed)
-  return ok and res == true
+  local ok, res = pcall(k.state)
+  return ok and res == 'ok'
 end
 
 ---Hooks are installed but run an agents-notify that no longer exists.
@@ -443,11 +419,8 @@ end
 ---@return boolean
 function M.stale(kind)
   local k = M.kinds[kind]
-  if not k then
-    return false
-  end
-  local ok, res = pcall(k.stale)
-  return ok and res == true
+  local ok, res = pcall(k.state)
+  return ok and res == 'stale'
 end
 
 local REVIEW_HINT = ' y write · n / q cancel · f diff / full file · scroll as usual '

@@ -32,7 +32,6 @@ local M = {}
 ---@field input_pending boolean User submitted input; next output means 'working'
 ---@field armed boolean         A turn is in progress; idle may report its end
 ---@field last_done_notify integer?
----@field shown_exited boolean  The exited buffer has been shown once
 ---@field timer uv.uv_timer_t?
 
 ---@type table<string, agents.Session>  by key
@@ -172,24 +171,6 @@ function M.alive(s)
   return s.status ~= 'exited' and s.job_id and s.job_id > 0 and vim.fn.jobwait({ s.job_id }, 0)[1] == -1
 end
 
----Window currently showing the session's buffer, preferring the current tab.
----@param s agents.Session
----@return integer?
-function M.visible_win(s)
-  if not vim.api.nvim_buf_is_valid(s.bufnr) then
-    return nil
-  end
-  local cur = vim.api.nvim_get_current_win()
-  if vim.api.nvim_win_get_buf(cur) == s.bufnr then
-    return cur
-  end
-  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if vim.api.nvim_win_get_buf(w) == s.bufnr then
-      return w
-    end
-  end
-end
-
 ---The agent's window is the current window.
 ---@param s agents.Session
 function M.is_current(s)
@@ -276,7 +257,6 @@ function M.start(agent, cwd, handlers, instance)
   s.input_pending = false
   s.armed = false
   s.osc_seen = false
-  s.shown_exited = false
   s.last_output_at = nil
   s.last_done_notify = nil
   s.bufnr = buf
@@ -316,26 +296,18 @@ end
 function M.remove(s)
   if s.timer then
     s.timer:stop()
-    if not s.timer:is_closing() then
-      s.timer:close()
-    end
+    s.timer:close()
     s.timer = nil
   end
-  if M.by_key[s.key] == s then
-    M.by_key[s.key] = nil
-  end
-  if M.by_id[s.id] == s then
-    M.by_id[s.id] = nil
-  end
+  M.by_key[s.key] = nil
+  M.by_id[s.id] = nil
 end
 
 ---Stop the job and wipe the buffer.
 ---@param s agents.Session
 function M.kill(s)
   M.remove(s)
-  if s.job_id and s.job_id > 0 then
-    pcall(vim.fn.jobstop, s.job_id)
-  end
+  pcall(vim.fn.jobstop, s.job_id)
   if vim.api.nvim_buf_is_valid(s.bufnr) then
     pcall(vim.api.nvim_buf_delete, s.bufnr, { force = true })
   end

@@ -264,11 +264,8 @@ function M.hide(s)
   end
 
   if s.layout ~= 'tab' or is_float(win) then
-    if #api.nvim_tabpage_list_wins(cur_tab) > 1 or #api.nvim_list_tabpages() > 1 then
-      if not pcall(api.nvim_win_close, win, false) then
-        M.replace_in_window(win, s)
-      end
-    else
+    local closable = #api.nvim_tabpage_list_wins(cur_tab) > 1 or #api.nvim_list_tabpages() > 1
+    if not (closable and pcall(api.nvim_win_close, win, false)) then
       M.replace_in_window(win, s)
     end
     if win_valid(s.prev_win) and s.prev_win ~= win then
@@ -338,7 +335,6 @@ function M.toggle_session(s)
       end
       return M.hide(s)
     end
-    s.shown_exited = true
     return M.show(s)
   end
   if session.is_current(s) then
@@ -404,9 +400,6 @@ function M.open(name)
   if not s then
     return M.start(agent, cwd, instance)
   end
-  if s.status == 'exited' then
-    s.shown_exited = true
-  end
   return M.show(s)
 end
 
@@ -414,15 +407,11 @@ end
 ---@param name? string  agent name; default: the agent in the current window, else the default agent
 ---@return agents.Session?
 function M.new(name)
-  if not name then
-    local cur = session.from_buf()
-    name = cur and cur.agent or config.options.default
-  end
-  local agent = resolve_name(name)
+  local cur = session.from_buf()
+  local agent = resolve_name(name or (cur and cur.agent) or config.options.default)
   if not agent then
     return nil
   end
-  local cur = session.from_buf()
   local cwd = (cur and cur.agent == agent) and cur.cwd or config.resolve_cwd(agent)
   return M.start(agent, cwd, session.free_instance(agent, cwd))
 end
@@ -468,9 +457,6 @@ function M.pick()
       return
     end
     if it.session and session.get(it.session.id) == it.session then
-      if it.session.status == 'exited' then
-        it.session.shown_exited = true
-      end
       M.show(it.session)
     elseif it.name then
       M.start(it.name, it.cwd)

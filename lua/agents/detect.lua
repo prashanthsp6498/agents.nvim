@@ -38,30 +38,16 @@ local function stop_timer(s)
   end
 end
 
----Hook events are trusted for this session (installed, or already received).
----@param s agents.Session
-local function hooks_active(s)
-  return s.hooks == true
-end
-
 ---Change a session's state, update badges, notify and fire User events.
 ---@param s agents.Session
 ---@param state agents.State
 ---@param source? string  'hook' | 'osc' | 'idle' | 'exit' | 'input' | 'start'
 function M.set_state(s, state, source)
-  if session.get(s.id) ~= s then
-    return
-  end
   local prev = s.status
   if prev == 'exited' and state ~= 'exited' then
     return
   end
   local now = uv.now()
-
-  -- an already-reported done from a reliable source wins over the heuristic
-  if state == 'done' and source == 'idle' and prev == 'done' then
-    return
-  end
 
   s.status = state
   s.source = source
@@ -150,7 +136,7 @@ M.NEEDS_INPUT_PATTERNS = {
 
 ---Classify the text of a desktop-notification escape.
 ---@param msg string
----@return 'done'|'needs_input'|nil
+---@return 'done'|'needs_input'
 function M.classify(msg)
   local lower = vim.trim(msg:lower())
   for _, p in ipairs(M.NEEDS_INPUT_PATTERNS) do
@@ -195,9 +181,6 @@ function M.on_osc(s, seq)
     return
   end
   local state = M.classify(body)
-  if not state then
-    return
-  end
   s.osc_seen = true
   if state == 'needs_input' and s.status == 'done' and s.source ~= 'idle' then
     return
@@ -205,7 +188,7 @@ function M.on_osc(s, seq)
   -- With hooks, "done" is exact and comes from them. A notification whose
   -- wording we do not know would otherwise read as done (Devin's are not
   -- documented); it may still add "needs input" (Codex approvals).
-  if state == 'done' and hooks_active(s) then
+  if state == 'done' and s.hooks then
     return
   end
   M.set_state(s, state, 'osc')
@@ -215,7 +198,7 @@ end
 
 ---@param s agents.Session
 local function idle_enabled(s)
-  return config.detectors(s.agent).idle and not hooks_active(s) and not s.osc_seen
+  return config.detectors(s.agent).idle and not s.hooks and not s.osc_seen
 end
 
 ---@param s agents.Session
@@ -287,8 +270,6 @@ end
 ---@param code integer
 function M.on_exit(s, code)
   s.exit_code = code
-  s.armed = false
-  stop_timer(s)
   M.set_state(s, 'exited', 'exit')
 end
 
