@@ -62,6 +62,7 @@ return {
         agents = {
           claude = { cmd = { 'claude' } },
           review = { cmd = 'claude --model opus' },
+          env = { cmd = 'FOO=1 claude' },
           cx = { cmd = { '/usr/local/bin/codex' } },
           other = { cmd = { 'aider' } },
           off = { cmd = { 'claude' }, hook = false },
@@ -70,6 +71,7 @@ return {
       local a = config.options.agents
       h.eq('claude', config.hook_kind('claude', a.claude))
       h.eq('claude', config.hook_kind('review', a.review))
+      h.eq('claude', config.hook_kind('env', a.env), 'env assignments are skipped')
       h.eq('codex', config.hook_kind('cx', a.cx))
       h.eq(nil, config.hook_kind('other', a.other))
       h.eq(nil, config.hook_kind('off', a.off))

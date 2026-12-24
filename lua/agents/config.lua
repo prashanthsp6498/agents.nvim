@@ -89,7 +89,7 @@ function M.hook_kind(name, spec)
   if M.HOOK_KINDS[name] then
     return name
   end
-  local exe = type(spec.cmd) == 'table' and spec.cmd[1] or spec.cmd and tostring(spec.cmd):match('^%s*(%S+)')
+  local exe = spec.cmd and M.executable(spec.cmd)
   exe = exe and vim.fs.basename(exe)
   if exe and M.HOOK_KINDS[exe] then
     return exe
